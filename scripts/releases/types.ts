@@ -75,6 +75,7 @@ export interface PublishOptions {
     repo?: string;
     changedSources?: Set<string> | string[];
     concurrency?: number;
+    downloadRetryDelays?: number[];
 }
 
 export interface CleanupOptions {

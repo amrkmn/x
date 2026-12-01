@@ -124,6 +124,70 @@ export async function detectChangedSources(
 }
 
 const UPLOAD_CONCURRENCY = 4;
+const DEFAULT_DOWNLOAD_CONCURRENCY = 8;
+const DEFAULT_DOWNLOAD_RETRY_DELAYS = [1000, 2000, 4000, 8000, 16000];
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isRetryableDownloadStatus(status: number): boolean {
+    return status === 403 || status === 408 || status === 429 || status >= 500;
+}
+
+function downloadRetryDelayMs(response: Response | undefined, baseDelayMs: number): number {
+    const retryAfter = response?.headers.get('retry-after');
+    if (retryAfter !== null && retryAfter !== undefined) {
+        const seconds = Number(retryAfter);
+        if (Number.isFinite(seconds) && seconds >= 0) {
+            return Math.min(seconds * 1000, 60_000);
+        }
+    }
+    if (baseDelayMs <= 0) return 0;
+    return baseDelayMs + Math.floor(Math.random() * 500);
+}
+
+async function fetchArtifactBytes(
+    fetcher: typeof fetch,
+    url: string,
+    position: string,
+    retryDelays: number[] = DEFAULT_DOWNLOAD_RETRY_DELAYS
+): Promise<Uint8Array> {
+    for (let attempt = 0; ; attempt += 1) {
+        let response: Response;
+        try {
+            response = await fetcher(url);
+        } catch (error) {
+            if (attempt < retryDelays.length) {
+                const delayMs = downloadRetryDelayMs(undefined, retryDelays[attempt]);
+                const reason = error instanceof Error ? error.message : String(error);
+                console.warn(
+                    `Retrying artifact download [${position}] (${reason}) in ${delayMs}ms (attempt ${attempt + 1}/${retryDelays.length})`
+                );
+                if (delayMs > 0) await sleep(delayMs);
+                continue;
+            }
+            throw new Error(
+                `Artifact download failed [${position}]: ${url} (${error instanceof Error ? error.message : error})`
+            );
+        }
+
+        if (response.ok) {
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            if (bytes.byteLength === 0) throw new Error(`Empty artifact: ${url}`);
+            return bytes;
+        }
+
+        if (isRetryableDownloadStatus(response.status) && attempt < retryDelays.length) {
+            const delayMs = downloadRetryDelayMs(response, retryDelays[attempt]);
+            console.warn(
+                `Retrying artifact download [${position}] (HTTP ${response.status}) in ${delayMs}ms (attempt ${attempt + 1}/${retryDelays.length})`
+            );
+            if (delayMs > 0) await sleep(delayMs);
+            continue;
+        }
+
+        throw new Error(`Artifact download failed (${response.status}) [${position}]: ${url}`);
+    }
+}
 
 async function runConcurrent<T, R>(
     items: T[],
@@ -327,7 +391,8 @@ export async function publishReleases(
             toDownload.push({ candidate, index });
         }
 
-        const concurrency = options.concurrency ?? 20;
+        const concurrency = options.concurrency ?? DEFAULT_DOWNLOAD_CONCURRENCY;
+        const downloadRetryDelays = options.downloadRetryDelays ?? DEFAULT_DOWNLOAD_RETRY_DELAYS;
         if (toDownload.length > 0) {
             console.info(`Downloading ${toDownload.length} changed artifacts`);
         }
@@ -337,21 +402,12 @@ export async function publishReleases(
             concurrency,
             async ({ candidate, index }) => {
                 const position = `${index + 1}/${candidates.length}`;
-                let response;
-                try {
-                    response = await (options.fetcher ?? fetch)(candidate.downloadUrl);
-                } catch (error) {
-                    throw new Error(
-                        `Artifact download failed [${position}]: ${candidate.downloadUrl} (${error instanceof Error ? error.message : error})`
-                    );
-                }
-                if (!response.ok)
-                    throw new Error(
-                        `Artifact download failed (${response.status}) [${position}]: ${candidate.downloadUrl}`
-                    );
-                const bytes = new Uint8Array(await response.arrayBuffer());
-                if (bytes.byteLength === 0)
-                    throw new Error(`Empty artifact: ${candidate.downloadUrl}`);
+                const bytes = await fetchArtifactBytes(
+                    options.fetcher ?? fetch,
+                    candidate.downloadUrl,
+                    position,
+                    downloadRetryDelays
+                );
                 const hash = sha256(bytes);
                 if (candidate.upstreamSha256 && candidate.upstreamSha256 !== hash) {
                     throw new Error(

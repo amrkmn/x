@@ -712,3 +712,89 @@ test('publishes only changed sources when changedSources is provided and carries
     expect(latestManifest.secozzi['org.example.secozzi'].apk?.url).toContain('/v0.1.0/');
     expect(latestManifest['yuzono/anime']['org.example.anime'].apk?.url).toContain('/v0.1.0/');
 });
+
+const status618Response = (): Response => {
+    const res = new Response(null, { status: 503 });
+    Object.defineProperty(res, 'status', { value: 618 });
+    return res;
+};
+
+test('retries transient 618 artifact download failures until they succeed', async () => {
+    const source = sourceData();
+    const client = new MemoryReleaseClient();
+    let keiApkAttempts = 0;
+
+    const flakyFetcher: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url === apkUrls.keiyoushi) {
+            keiApkAttempts += 1;
+            if (keiApkAttempts <= 2) {
+                return status618Response();
+            }
+        }
+        return source.fetcher(input);
+    };
+
+    const result = await publishReleases({
+        data,
+        commit,
+        client,
+        fetcher: flakyFetcher,
+        owner: 'amrkmn',
+        repo: 'x',
+        commitCount: 1,
+        downloadRetryDelays: [0, 0, 0]
+    });
+
+    expect(keiApkAttempts).toBe(3);
+    expect(result).toEqual({ binaries: 6, releases: 1 });
+});
+
+test('does not retry non-retryable 404 artifact download failures and stops after bounded 618 retries', async () => {
+    const source = sourceData();
+    let notFoundAttempts = 0;
+    const notFoundFetcher: typeof fetch = async (input) => {
+        if (String(input) === apkUrls.keiyoushi) {
+            notFoundAttempts += 1;
+            return new Response(null, { status: 404 });
+        }
+        return source.fetcher(input);
+    };
+
+    await expect(
+        publishReleases({
+            data,
+            commit,
+            client: new MemoryReleaseClient(),
+            fetcher: notFoundFetcher,
+            owner: 'amrkmn',
+            repo: 'x',
+            commitCount: 1,
+            downloadRetryDelays: [0, 0]
+        })
+    ).rejects.toThrow(`Artifact download failed (404)`);
+    expect(notFoundAttempts).toBe(1);
+
+    let persistentAttempts = 0;
+    const persistentFetcher: typeof fetch = async (input) => {
+        if (String(input) === apkUrls.keiyoushi) {
+            persistentAttempts += 1;
+            return status618Response();
+        }
+        return source.fetcher(input);
+    };
+
+    await expect(
+        publishReleases({
+            data,
+            commit,
+            client: new MemoryReleaseClient(),
+            fetcher: persistentFetcher,
+            owner: 'amrkmn',
+            repo: 'x',
+            commitCount: 1,
+            downloadRetryDelays: [0, 0]
+        })
+    ).rejects.toThrow(`Artifact download failed (618)`);
+    expect(persistentAttempts).toBe(3);
+});
