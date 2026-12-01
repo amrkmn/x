@@ -124,8 +124,8 @@ export async function detectChangedSources(
 }
 
 const UPLOAD_CONCURRENCY = 4;
-const DEFAULT_DOWNLOAD_CONCURRENCY = 8;
-const DEFAULT_DOWNLOAD_RETRY_DELAYS = [1000, 2000, 4000, 8000, 16000];
+const DEFAULT_DOWNLOAD_CONCURRENCY = 4;
+const DEFAULT_DOWNLOAD_RETRY_DELAYS = [2000, 5000, 10000, 20000, 30000];
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -134,14 +134,14 @@ function isRetryableDownloadStatus(status: number): boolean {
 }
 
 function downloadRetryDelayMs(response: Response | undefined, baseDelayMs: number): number {
-    const retryAfter = response?.headers.get('retry-after');
-    if (retryAfter !== null && retryAfter !== undefined) {
+    if (baseDelayMs <= 0) return 0;
+    const retryAfter = response?.headers.get('retry-after')?.trim();
+    if (retryAfter) {
         const seconds = Number(retryAfter);
-        if (Number.isFinite(seconds) && seconds >= 0) {
-            return Math.min(seconds * 1000, 60_000);
+        if (Number.isFinite(seconds) && seconds > 0) {
+            return Math.min(Math.max(seconds * 1000, baseDelayMs), 60_000);
         }
     }
-    if (baseDelayMs <= 0) return 0;
     return baseDelayMs + Math.floor(Math.random() * 500);
 }
 
@@ -149,9 +149,14 @@ async function fetchArtifactBytes(
     fetcher: typeof fetch,
     url: string,
     position: string,
-    retryDelays: number[] = DEFAULT_DOWNLOAD_RETRY_DELAYS
+    retryDelays: number[] = DEFAULT_DOWNLOAD_RETRY_DELAYS,
+    cooldown?: { until: number }
 ): Promise<Uint8Array> {
     for (let attempt = 0; ; attempt += 1) {
+        if (cooldown && cooldown.until > Date.now()) {
+            await sleep(cooldown.until - Date.now());
+        }
+
         let response: Response;
         try {
             response = await fetcher(url);
@@ -178,6 +183,9 @@ async function fetchArtifactBytes(
 
         if (isRetryableDownloadStatus(response.status) && attempt < retryDelays.length) {
             const delayMs = downloadRetryDelayMs(response, retryDelays[attempt]);
+            if (cooldown && delayMs > 0 && (response.status === 429 || response.status === 618)) {
+                cooldown.until = Math.max(cooldown.until, Date.now() + delayMs);
+            }
             console.warn(
                 `Retrying artifact download [${position}] (HTTP ${response.status}) in ${delayMs}ms (attempt ${attempt + 1}/${retryDelays.length})`
             );
@@ -397,6 +405,7 @@ export async function publishReleases(
             console.info(`Downloading ${toDownload.length} changed artifacts`);
         }
         let downloadedCount = 0;
+        const downloadCooldown = { until: 0 };
         const downloaded = await runConcurrent(
             toDownload,
             concurrency,
@@ -406,7 +415,8 @@ export async function publishReleases(
                     options.fetcher ?? fetch,
                     candidate.downloadUrl,
                     position,
-                    downloadRetryDelays
+                    downloadRetryDelays,
+                    downloadCooldown
                 );
                 const hash = sha256(bytes);
                 if (candidate.upstreamSha256 && candidate.upstreamSha256 !== hash) {
