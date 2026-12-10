@@ -56,6 +56,37 @@ test('cloneRepository with @branch clones the specified branch', async () => {
     expect(headSha).toBe(repoBranchSha);
 });
 
+test('cloneRepository checks out pinned commit even after branch advances', async () => {
+    const pinnedSha = (await $`git -C ${remoteDir} rev-parse repo`.text()).trim();
+
+    await $`git -C ${remoteDir} checkout repo`.quiet();
+    await writeFile(join(remoteDir, 'index.min.json'), '[{"repo":true,"newer":true}]');
+    await $`git -C ${remoteDir} add .`.quiet();
+    await $`git -C ${remoteDir} commit -m "advance repo branch"`.quiet();
+    await $`git -C ${remoteDir} checkout master`.quiet();
+
+    const newerSha = (await $`git -C ${remoteDir} rev-parse repo`.text()).trim();
+    expect(newerSha).not.toBe(pinnedSha);
+
+    const cloneDir = join(testDir, 'clone-pinned');
+    const mode = await cloneRepository(`${remoteDir}@repo`, cloneDir, pinnedSha);
+
+    expect(['sparse', 'full']).toContain(mode);
+    const headSha = (await $`git -C ${cloneDir} rev-parse HEAD`.text()).trim();
+    expect(headSha).toBe(pinnedSha);
+});
+
+test('cloneRepository ignores non-SHA commit values like HEAD', async () => {
+    const repoBranchSha = (await $`git -C ${remoteDir} rev-parse repo`.text()).trim();
+    const cloneDir = join(testDir, 'clone-head-sentinel');
+
+    const mode = await cloneRepository(`${remoteDir}@repo`, cloneDir, 'HEAD');
+
+    expect(['sparse', 'full']).toContain(mode);
+    const headSha = (await $`git -C ${cloneDir} rev-parse HEAD`.text()).trim();
+    expect(headSha).toBe(repoBranchSha);
+});
+
 test('parseSourceUrl extracts branch from @branch syntax', async () => {
     const staticDir = join(testDir, 'static');
     await mkdir(staticDir, { recursive: true });

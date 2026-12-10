@@ -702,8 +702,36 @@ export async function fetchMissingIcons(
     return result;
 }
 
-export async function cloneRepository(source: string, temp: string): Promise<'sparse' | 'full'> {
+const COMMIT_SHA_RE = /^[a-f0-9]{7,40}$/i;
+
+export async function cloneRepository(
+    source: string,
+    temp: string,
+    commit?: string
+): Promise<'sparse' | 'full'> {
     const { url, branch } = parseSourceUrl(source);
+    const pinned = commit && COMMIT_SHA_RE.test(commit) ? commit : undefined;
+
+    if (pinned) {
+        try {
+            await mkdir(temp, { recursive: true });
+            await $`git -C ${temp} init`.quiet();
+            await $`git -C ${temp} remote add origin ${url}`.quiet();
+            await $`git -C ${temp} sparse-checkout set --no-cone ${config.filesToCopy}`.quiet();
+            await $`git -C ${temp} fetch --depth 1 --filter=blob:none origin ${pinned}`.quiet();
+            await $`git -C ${temp} checkout --detach FETCH_HEAD`.quiet();
+            return 'sparse';
+        } catch {
+            await rm(temp, { recursive: true, force: true });
+            await mkdir(temp, { recursive: true });
+            await $`git -C ${temp} init`.quiet();
+            await $`git -C ${temp} remote add origin ${url}`.quiet();
+            await $`git -C ${temp} fetch --depth 1 origin ${pinned}`.quiet();
+            await $`git -C ${temp} checkout --detach FETCH_HEAD`.quiet();
+            return 'full';
+        }
+    }
+
     const branchArgs = branch ? ['--branch', branch] : [];
     try {
         await $`git clone --depth 1 --filter=blob:none --sparse ${branchArgs} ${url} ${temp}`.quiet();
@@ -967,7 +995,7 @@ export async function materializeExtensions(
 
             try {
                 await mkdir(join(temp, '..'), { recursive: true });
-                const cloneMode = await cloneRepository(ext.source, temp);
+                const cloneMode = await cloneRepository(ext.source, temp, hash);
                 if (cloneMode === 'sparse') sparseClones += 1;
                 else fullClones += 1;
 
