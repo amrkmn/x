@@ -32,6 +32,9 @@ export const env = {
     get SEARCH_INDEX_FILE(): string | undefined {
         return process.env.SEARCH_INDEX_FILE;
     },
+    get ICON_CACHE_DIR(): string | undefined {
+        return process.env.ICON_CACHE_DIR;
+    },
     get NO_COLOR(): string | undefined {
         return process.env.NO_COLOR;
     },

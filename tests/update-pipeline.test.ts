@@ -696,7 +696,7 @@ test('fetchMissingIcons mirrors wrapper iconUrls and keeps upstream URLs on fail
 
         const result = await fetchMissingIcons(data, staticDir);
 
-        expect(result).toEqual({ fetched: 1, skipped: 0, failed: 2 });
+        expect(result).toEqual({ fetched: 1, cached: 0, skipped: 0, failed: 2 });
         expect(existsSync(join(alphaDir, 'icon', 'good.pkg.png'))).toBe(true);
         expect(existsSync(join(alphaDir, 'icon', 'gone.pkg.png'))).toBe(false);
         expect(existsSync(join(alphaDir, 'icon', 'text.pkg.png'))).toBe(false);
@@ -706,6 +706,111 @@ test('fetchMissingIcons mirrors wrapper iconUrls and keeps upstream URLs on fail
         expect(again.fetched).toBe(0);
         expect(again.skipped).toBe(1);
         expect(again.failed).toBe(2);
+    } finally {
+        server.close();
+    }
+});
+
+test('fetchMissingIcons retries transient 403/503 responses and restores from cacheDir', async () => {
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+    const counts = { forbidden: 0, unavailable: 0, missing: 0 };
+    const server = createServer((req, res) => {
+        if (req.url === '/flaky-403.png') {
+            counts.forbidden += 1;
+            if (counts.forbidden < 2) {
+                res.writeHead(403);
+                res.end();
+                return;
+            }
+            res.writeHead(200, { 'content-type': 'image/png' });
+            res.end(png);
+        } else if (req.url === '/flaky-503.png') {
+            counts.unavailable += 1;
+            if (counts.unavailable < 3) {
+                res.writeHead(503);
+                res.end();
+                return;
+            }
+            res.writeHead(200, { 'content-type': 'image/png' });
+            res.end(png);
+        } else {
+            counts.missing += 1;
+            res.writeHead(404);
+            res.end();
+        }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    // SAFETY: server is bound to a TCP port above, so address() is AddressInfo.
+    const port = (server.address() as AddressInfo).port;
+
+    try {
+        const data: ExtensionsData = {
+            mihon: {
+                alpha: {
+                    name: 'Alpha Source',
+                    source: 'https://github.com/example/alpha',
+                    path: '/alpha/index.pb',
+                    category: 'mihon',
+                    commit: 'abc'
+                }
+            }
+        };
+        const staticDir = join(testDir, 'static');
+        const cacheDir = join(testDir, 'icon-cache');
+        const alphaDir = join(staticDir, 'alpha');
+
+        const writeIndex = async () => {
+            await mkdir(alphaDir, { recursive: true });
+            await writeFile(
+                join(alphaDir, 'index.json'),
+                JSON.stringify({
+                    extensionList: {
+                        extensions: [
+                            {
+                                packageName: 'retry403.pkg',
+                                resources: { iconUrl: `http://127.0.0.1:${port}/flaky-403.png` }
+                            },
+                            {
+                                packageName: 'retry503.pkg',
+                                resources: { iconUrl: `http://127.0.0.1:${port}/flaky-503.png` }
+                            },
+                            {
+                                packageName: 'gone404.pkg',
+                                resources: { iconUrl: `http://127.0.0.1:${port}/gone.png` }
+                            }
+                        ]
+                    }
+                })
+            );
+        };
+
+        await writeIndex();
+        const first = await fetchMissingIcons(data, staticDir, fetch, undefined, {
+            cacheDir,
+            retries: 2,
+            retryBaseDelayMs: 1
+        });
+
+        expect(first).toEqual({ fetched: 2, cached: 0, skipped: 0, failed: 1 });
+        expect(counts).toEqual({ forbidden: 2, unavailable: 3, missing: 1 });
+        expect(existsSync(join(cacheDir, 'alpha', 'retry403.pkg.png'))).toBe(true);
+        expect(existsSync(join(cacheDir, 'alpha', 'retry503.pkg.png'))).toBe(true);
+
+        // Simulate materializeExtensions wiping static/alpha before re-copying index.json
+        await rm(alphaDir, { recursive: true, force: true });
+        await writeIndex();
+
+        const beforeSecondFetch = { ...counts };
+        const second = await fetchMissingIcons(data, staticDir, fetch, undefined, {
+            cacheDir,
+            retries: 0
+        });
+
+        expect(second).toEqual({ fetched: 0, cached: 2, skipped: 0, failed: 1 });
+        expect(counts.forbidden).toBe(beforeSecondFetch.forbidden);
+        expect(counts.unavailable).toBe(beforeSecondFetch.unavailable);
+        expect(existsSync(join(alphaDir, 'icon', 'retry403.pkg.png'))).toBe(true);
+        expect(existsSync(join(alphaDir, 'icon', 'retry503.pkg.png'))).toBe(true);
     } finally {
         server.close();
     }

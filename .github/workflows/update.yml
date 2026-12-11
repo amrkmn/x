@@ -46,10 +46,19 @@ jobs:
                   mkdir -p /tmp/manifest
                   curl -fSL -o /tmp/manifest/release-assets.json "https://github.com/${{ github.repository }}/releases/latest/download/release-assets.json"
 
+            - name: Cache extension icons
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: .cache/icons
+                  key: icons-v1-${{ hashFiles('extensions.json') }}
+                  restore-keys: |
+                      icons-v1-
+
             - name: Build all targets
               run: nub run build:all
               env:
                   RELEASE_MANIFEST_FILE: /tmp/manifest/release-assets.json
+                  ICON_CACHE_DIR: .cache/icons
                   PUBLIC_MEILISEARCH_HOST: ${{ secrets.PUBLIC_MEILISEARCH_HOST }}
                   PUBLIC_MEILISEARCH_DEFAULT_SEARCH_KEY: ${{ secrets.PUBLIC_MEILISEARCH_DEFAULT_SEARCH_KEY }}
 

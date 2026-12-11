@@ -1,5 +1,14 @@
 import { existsSync } from 'node:fs';
-import { appendFile, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+    appendFile,
+    copyFile,
+    cp,
+    mkdir,
+    readFile,
+    readdir,
+    rm,
+    writeFile
+} from 'node:fs/promises';
 import { join } from 'node:path';
 
 import $ from 'dax';
@@ -616,22 +625,109 @@ export async function findBinaryArtifacts(dir: string): Promise<string[]> {
 export const ICON_FETCH_CONCURRENCY = 8;
 export const ICON_FETCH_TIMEOUT_MS = 30_000;
 export const ICON_MAX_BYTES = 1024 * 1024;
+export const ICON_FETCH_RETRIES = 2;
+export const ICON_FETCH_RETRY_DELAY_MS = 500;
 
 export interface IconFetchResult {
     fetched: number;
+    cached: number;
     skipped: number;
     failed: number;
+}
+
+export interface IconFetchOptions {
+    cacheDir?: string;
+    retries?: number;
+    retryBaseDelayMs?: number;
+}
+
+function isRetryableIconStatus(status: number): boolean {
+    return status === 403 || status === 429 || status >= 500;
+}
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchIconWithRetry(
+    iconUrl: string,
+    fetcher: typeof fetch,
+    maxRetries: number,
+    retryBaseDelayMs: number
+): Promise<Uint8Array> {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        let response: Response;
+        try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), ICON_FETCH_TIMEOUT_MS);
+            try {
+                response = await fetcher(iconUrl, {
+                    signal: controller.signal
+                });
+            } finally {
+                clearTimeout(timer);
+            }
+        } catch (error) {
+            if (attempt < maxRetries) {
+                await sleep(retryBaseDelayMs * 2 ** attempt);
+                continue;
+            }
+            throw error;
+        }
+
+        if (!response.ok) {
+            if (attempt < maxRetries && isRetryableIconStatus(response.status)) {
+                await sleep(retryBaseDelayMs * 2 ** attempt);
+                continue;
+            }
+            throw new Error(`HTTP ${response.status}`);
+        }
+
+        if (!response.headers.get('content-type')?.startsWith('image/')) {
+            throw new Error('non-image content-type');
+        }
+
+        let bytes: Uint8Array;
+        try {
+            bytes = new Uint8Array(await response.arrayBuffer());
+        } catch (error) {
+            if (attempt < maxRetries) {
+                await sleep(retryBaseDelayMs * 2 ** attempt);
+                continue;
+            }
+            throw error;
+        }
+
+        if (bytes.length === 0 || bytes.length > ICON_MAX_BYTES) {
+            throw new Error(`unexpected size ${bytes.length}`);
+        }
+
+        return bytes;
+    }
+
+    throw new Error('icon fetch retries exhausted');
 }
 
 export async function fetchMissingIcons(
     data: ExtensionsData,
     staticDir = STATIC_DIR,
     fetcher: typeof fetch = fetch,
-    onlyKeys?: string[]
+    onlyKeys?: string[],
+    options?: IconFetchOptions
 ): Promise<IconFetchResult> {
-    const result: IconFetchResult = { fetched: 0, skipped: 0, failed: 0 };
+    const cacheDir = options?.cacheDir ?? env.ICON_CACHE_DIR;
+    const maxRetries = Math.max(0, options?.retries ?? ICON_FETCH_RETRIES);
+    const retryBaseDelayMs = Math.max(0, options?.retryBaseDelayMs ?? ICON_FETCH_RETRY_DELAY_MS);
+    const result: IconFetchResult = { fetched: 0, cached: 0, skipped: 0, failed: 0 };
     const scope = onlyKeys ? new Set(onlyKeys) : undefined;
+    const createdDirs = new Set<string>();
     const tasks: Array<() => Promise<void>> = [];
+
+    const ensureDir = async (dir: string): Promise<void> => {
+        if (createdDirs.has(dir)) return;
+        await mkdir(dir, { recursive: true });
+        createdDirs.add(dir);
+    };
 
     for (const [category, group] of Object.entries(data)) {
         for (const [key, repo] of Object.entries(group)) {
@@ -649,35 +745,34 @@ export async function fetchMissingIcons(
                 const iconUrl = resources && isString(resources.iconUrl) ? resources.iconUrl : '';
                 if (!pkg || !iconUrl || !/^https?:\/\//.test(iconUrl)) continue;
                 if (pkg.includes('/') || pkg.includes('\\') || pkg.includes('..')) continue;
-                const dest = join(staticDir, key, 'icon', `${pkg}.png`);
+                const destDir = join(staticDir, key, 'icon');
+                const dest = join(destDir, `${pkg}.png`);
                 if (existsSync(dest)) {
                     result.skipped += 1;
                     continue;
                 }
+                const repoCacheDir = cacheDir ? join(cacheDir, key) : undefined;
+                const cachePath = repoCacheDir ? join(repoCacheDir, `${pkg}.png`) : undefined;
+                if (cachePath && existsSync(cachePath)) {
+                    await ensureDir(destDir);
+                    await copyFile(cachePath, dest);
+                    result.cached += 1;
+                    continue;
+                }
                 tasks.push(async () => {
                     try {
-                        const controller = new AbortController();
-                        const timer = setTimeout(() => controller.abort(), ICON_FETCH_TIMEOUT_MS);
-                        let response: Response;
-                        try {
-                            response = await fetcher(iconUrl, {
-                                signal: controller.signal
-                            });
-                        } finally {
-                            clearTimeout(timer);
-                        }
-                        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                        if (!response.headers.get('content-type')?.startsWith('image/')) {
-                            throw new Error('non-image content-type');
-                        }
-                        const bytes = new Uint8Array(await response.arrayBuffer());
-                        if (bytes.length === 0 || bytes.length > ICON_MAX_BYTES) {
-                            throw new Error(`unexpected size ${bytes.length}`);
-                        }
-                        await mkdir(join(staticDir, key, 'icon'), {
-                            recursive: true
-                        });
+                        const bytes = await fetchIconWithRetry(
+                            iconUrl,
+                            fetcher,
+                            maxRetries,
+                            retryBaseDelayMs
+                        );
+                        await ensureDir(destDir);
                         await writeFile(dest, bytes);
+                        if (repoCacheDir && cachePath) {
+                            await ensureDir(repoCacheDir);
+                            await writeFile(cachePath, bytes);
+                        }
                         result.fetched += 1;
                     } catch (error) {
                         result.failed += 1;
@@ -697,7 +792,7 @@ export async function fetchMissingIcons(
 
     logger.info(
         'extensions',
-        `icons fetch complete fetched=${result.fetched} skipped=${result.skipped} failed=${result.failed}`
+        `icons fetch complete fetched=${result.fetched} cached=${result.cached} skipped=${result.skipped} failed=${result.failed}`
     );
     return result;
 }
