@@ -58,10 +58,13 @@ export async function deployGrebedoc(
         params: { [constants.ZSTD_c_compressionLevel]: 3 }
     });
 
-    // 3. Upload directly via curl (curl preserves custom Host header)
+    // 3. Upload directly via curl (curl preserves custom Host header).
+    // Restrict TLS key exchange to classical curves so ClientHello fits in a
+    // single TCP packet (avoids PMTU/fragmentation hangs with X25519MLKEM768
+    // on Anycast routes) and cap connect/TLS handshake stalls at 15s.
     const host = new URL(target.siteUrl).host;
     const apiUrl = options.apiUrl || process.env.GREBEDOC_API_URL || 'https://grebedoc.dev/';
-    await $`curl -fSL ${apiUrl} -X PUT -H ${`Host: ${host}`} -H ${`Authorization: Pages ${password}`} -H "Content-Type: application/x-tar+zstd" --retry ${safeRetries} --retry-delay ${safeDelay} --retry-all-errors --data-binary @-`.stdin(
+    await $`curl -fSL ${apiUrl} -X PUT -H ${`Host: ${host}`} -H ${`Authorization: Pages ${password}`} -H "Content-Type: application/x-tar+zstd" --curves X25519:P-256:P-384 --connect-timeout 15 --retry ${safeRetries} --retry-delay ${safeDelay} --retry-all-errors --data-binary @-`.stdin(
         compressed
     );
 
