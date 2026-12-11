@@ -7,20 +7,35 @@ import type { SearchIndexEntry } from '../src/lib/types';
 import { parseSearchIndex } from '../src/lib/validation';
 import { config } from './config';
 import { env } from './env';
-import { logger } from './log';
+import { type Logger, logger } from './log';
 
-export async function updateMeilisearch(indexFilePath?: string) {
+export interface MeilisearchUpdateResult {
+    status: 'updated' | 'skipped' | 'failed';
+    documents?: number;
+    reason?: string;
+    error?: string;
+}
+
+export interface MeilisearchUpdateOptions {
+    log?: Pick<Logger, 'info' | 'warn' | 'error'>;
+}
+
+export async function updateMeilisearch(
+    indexFilePath?: string,
+    options?: MeilisearchUpdateOptions
+): Promise<MeilisearchUpdateResult> {
+    const log = options?.log ?? logger;
     const envConfig = {
         host: env.MEILISEARCH_HOST,
         apiKey: env.MEILISEARCH_MASTER_KEY
     };
 
     if (!envConfig.host || !envConfig.apiKey) {
-        logger.info('search', 'index update skipped reason="not_configured"');
-        return;
+        log.info('search', 'index update skipped reason="not_configured"');
+        return { status: 'skipped', reason: 'not_configured' };
     }
 
-    logger.info('search', 'index update start');
+    log.info('search', 'index update start');
     const STATIC_DIR = join(process.cwd(), 'static');
     const searchIndexFile =
         indexFilePath || env.SEARCH_INDEX_FILE || join(STATIC_DIR, 'indexes.json');
@@ -48,8 +63,8 @@ export async function updateMeilisearch(indexFilePath?: string) {
         const allExtensions = parseSearchIndex(JSON.parse(await readFile(searchIndexFile, 'utf8')));
 
         if (!allExtensions.length) {
-            logger.warn('search', 'index update skipped reason="no_documents"');
-            return;
+            log.warn('search', 'index update skipped reason="no_documents"');
+            return { status: 'skipped', reason: 'no_documents' };
         }
 
         // Every indexed APK should point at our own releases. Anything else means
@@ -57,7 +72,7 @@ export async function updateMeilisearch(indexFilePath?: string) {
         const releasePrefix = `https://github.com/${config.github.owner}/${config.github.repo}/releases/`;
         const upstream = allExtensions.filter((ext) => !ext.apkUrl?.startsWith(releasePrefix));
         if (upstream.length > 0) {
-            logger.warn(
+            log.warn(
                 'search',
                 `index update has upstream urls count=${upstream.length} sample=${JSON.stringify(upstream.slice(0, 3).map((ext) => ext.pkg))}`
             );
@@ -78,7 +93,7 @@ export async function updateMeilisearch(indexFilePath?: string) {
         const idsToDelete = Array.from(existingIds).filter((id) => !newIds.has(id));
 
         if (idsToDelete.length > 0) {
-            logger.info('search', `index delete removed_documents=${idsToDelete.length}`);
+            log.info('search', `index delete removed_documents=${idsToDelete.length}`);
             await index.deleteDocuments(idsToDelete);
         }
 
@@ -90,14 +105,16 @@ export async function updateMeilisearch(indexFilePath?: string) {
 
         if (result.status === 'succeeded') {
             const stats = await index.getStats();
-            logger.info('search', `index update complete documents=${stats.numberOfDocuments}`);
+            log.info('search', `index update complete documents=${stats.numberOfDocuments}`);
+            return { status: 'updated', documents: stats.numberOfDocuments };
         } else {
-            logger.error('search', `index update failed error=${JSON.stringify(result.error)}`);
+            const errorMessage = JSON.stringify(result.error);
+            log.error('search', `index update failed error=${errorMessage}`);
+            return { status: 'failed', error: errorMessage };
         }
     } catch (error) {
-        logger.error(
-            'search',
-            `index update error=${JSON.stringify(error instanceof Error ? error.message : error)}`
-        );
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        log.error('search', `index update error=${JSON.stringify(errorMessage)}`);
+        return { status: 'failed', error: errorMessage };
     }
 }

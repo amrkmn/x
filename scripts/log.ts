@@ -6,8 +6,111 @@ const SCOPE_COLORS = new Map<string, string>([
     ['extensions', '\x1b[35m'],
     ['task', '\x1b[34m'],
     ['search', '\x1b[32m'],
-    ['data', '\x1b[33m']
+    ['data', '\x1b[33m'],
+    ['deploy', '\x1b[36m']
 ]);
+
+export function isGitHubActions(): boolean {
+    return env.GITHUB_ACTIONS === 'true';
+}
+
+const ESC = String.fromCharCode(0x1b);
+const NON_SGR_CSI_RE = new RegExp(`${ESC}\\[[0-9;?]*[A-Za-ln-z~]`, 'g');
+const SGR_RE = new RegExp(`${ESC}\\[[0-9;]*m`, 'g');
+
+/**
+ * Normalizes raw CLI output by collapsing carriage-return progress updates,
+ * removing zero-width spaces and cursor/erase escape codes (while keeping SGR colors),
+ * and collapsing redundant blank lines.
+ */
+export function sanitizeCommandOutput(raw: string): string {
+    const normalized = raw
+        .replace(/\r\n/g, '\n')
+        .replace(/\u200b/g, '')
+        .replace(NON_SGR_CSI_RE, '');
+    const lines = normalized.split('\n').map((line) => {
+        if (!line.includes('\r')) return line;
+        const segments = line.split('\r');
+        for (let i = segments.length - 1; i >= 0; i--) {
+            if (segments[i].length > 0) {
+                return segments[i];
+            }
+        }
+        return '';
+    });
+
+    const collapsed: string[] = [];
+    let previousWasBlank = false;
+
+    for (const line of lines) {
+        const isBlank = line.replace(SGR_RE, '').trim().length === 0;
+        if (isBlank) {
+            if (collapsed.length > 0 && !previousWasBlank) {
+                collapsed.push('');
+                previousWasBlank = true;
+            }
+            continue;
+        }
+        collapsed.push(line);
+        previousWasBlank = false;
+    }
+
+    while (collapsed.length > 0 && collapsed[collapsed.length - 1] === '') {
+        collapsed.pop();
+    }
+
+    return collapsed.join('\n');
+}
+
+export interface LogSectionOptions {
+    title: string;
+    body: string;
+    collapsed?: boolean;
+    isError?: boolean;
+    errorTitle?: string;
+    errorMessage?: string;
+}
+
+function escapeAnnotation(value: string): string {
+    return value.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+}
+
+/**
+ * Emits a self-contained log section, using collapsible GitHub Actions groups
+ * for successful/warning sections and expanded output + annotations for failures.
+ */
+export function writeLogSection(options: LogSectionOptions): void {
+    const { title, body, collapsed = true, isError = false, errorTitle, errorMessage } = options;
+
+    if (isGitHubActions()) {
+        if (collapsed) {
+            console.log(`::group::${title}`);
+            if (body) {
+                console.log(body);
+            }
+            console.log('::endgroup::');
+        } else {
+            console.error(`── ${title} ──`);
+            if (body) {
+                console.error(body);
+            }
+            console.error(`── end ${title} ──`);
+        }
+
+        if (isError && errorMessage) {
+            console.error(
+                `::error title=${escapeAnnotation(errorTitle ?? title)}::${escapeAnnotation(errorMessage)}`
+            );
+        }
+        return;
+    }
+
+    const logFn = isError ? console.error : console.log;
+    logFn(`── ${title} ──`);
+    if (body) {
+        logFn(body);
+    }
+}
 
 function supportsColor(): boolean {
     return Boolean(process.stdout.isTTY && env.NO_COLOR === undefined);

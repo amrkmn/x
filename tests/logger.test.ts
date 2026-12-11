@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 
-import { formatTransferStats, Logger } from '../scripts/log';
+import { formatTransferStats, Logger, sanitizeCommandOutput } from '../scripts/log';
 
 test('formatTransferStats formats bytes without totalBytes', () => {
     const result = formatTransferStats(10 * 1024 * 1024, 1);
@@ -50,4 +50,27 @@ test('Logger clears progress line before writing log output', () => {
     } finally {
         console.log = originalLog;
     }
+});
+
+test('sanitizeCommandOutput collapses carriage-return updates, strips control noise, and preserves SGR colors', () => {
+    const raw = [
+        '\r\n',
+        '\x1b[96m\x1b[1m\u200b\x1b[22m\x1b[39m',
+        '\x1b[33m⠋\x1b[39m Uploading...\r\x1b[2K\x1b[1G\x1b[32m✔\x1b[39m Finished uploading\r',
+        '  0 12.84M   0  0\r 50 12.84M   0  6.42M\r100 12.84M 100 12.84M',
+        '\x1b[?25l',
+        '',
+        '',
+        'Deploy is live!\r\n',
+        '\u200b'
+    ].join('\n');
+
+    expect(sanitizeCommandOutput(raw)).toBe(
+        [
+            '\x1b[32m✔\x1b[39m Finished uploading',
+            '100 12.84M 100 12.84M',
+            '',
+            'Deploy is live!'
+        ].join('\n')
+    );
 });

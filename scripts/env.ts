@@ -44,6 +44,9 @@ export const env = {
     get GITHUB_ACTIONS(): string | undefined {
         return process.env.GITHUB_ACTIONS;
     },
+    get GITHUB_STEP_SUMMARY(): string | undefined {
+        return process.env.GITHUB_STEP_SUMMARY;
+    },
     get GITHUB_EVENT_NAME(): string | undefined {
         return process.env.GITHUB_EVENT_NAME;
     }
