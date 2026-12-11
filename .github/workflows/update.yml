@@ -53,6 +53,9 @@ jobs:
                   PUBLIC_MEILISEARCH_HOST: ${{ secrets.PUBLIC_MEILISEARCH_HOST }}
                   PUBLIC_MEILISEARCH_DEFAULT_SEARCH_KEY: ${{ secrets.PUBLIC_MEILISEARCH_DEFAULT_SEARCH_KEY }}
 
+            - name: Enable TCP MTU probing
+              run: sudo sysctl -w net.ipv4.tcp_mtu_probing=2
+
             - name: Deploy to Cloudflare, Netlify, Grebedoc & update search index
               run: nub run deploy:all -- --message "deploy ${{ github.event.workflow_run.head_sha || github.sha }}" --grebedoc-retries 5
               env:
