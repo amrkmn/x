@@ -5,7 +5,7 @@
             "name": "Keiyoushi",
             "path": "/keiyoushi/index.pb",
             "category": "mihon",
-            "commit": "80eb9251a2c74d11263166b38e39f9bef80024cc"
+            "commit": "e1117d0d7e7ee4abe28a06c315a9e636c02d8494"
         },
         "yuzono/cursed": {
             "source": "https://github.com/yuzono/cursed-manga-repo@repo",
@@ -28,7 +28,7 @@
             "name": "Yuzono Anime",
             "path": "/yuzono/anime/index.pb",
             "category": "aniyomi",
-            "commit": "7c5bce06d1b2a411f21ec48f7fcb7752c4ad94d2"
+            "commit": "2e63ab4400bf3407a87a0f5a730bc5da5acea009"
         }
     }
 }
