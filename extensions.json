@@ -21,7 +21,7 @@
             "name": "Secozzi",
             "path": "/secozzi/index.pb",
             "category": "aniyomi",
-            "commit": "c6459f10e99a318ef3bfd080ab358e8051ab87b5"
+            "commit": "299b131c186c770f45b8276cafa6ec11b90fa627"
         },
         "yuzono/anime": {
             "source": "https://github.com/yuzono/anime-repo@repo",
