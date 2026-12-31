@@ -5,7 +5,7 @@
             "name": "Keiyoushi",
             "path": "/keiyoushi/index.pb",
             "category": "mihon",
-            "commit": "465892bb658c5a71df7fdef21832d8439ecf9e12"
+            "commit": "9259001f7475b149b24eca8fd7e279ce3bc7f03c"
         },
         "yuzono/cursed": {
             "source": "https://github.com/yuzono/cursed-manga-repo@repo",
